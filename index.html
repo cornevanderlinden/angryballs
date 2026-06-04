@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#c0392b">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Angry Balls">
+  <title>Angry Balls</title>
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <style>
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+    html {
+      height: 100%;
+      height: -webkit-fill-available;
+    }
+    body {
+      width: 100vw;
+      height: 100vh;
+      height: 100dvh;
+      background: #111;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      touch-action: none;
+      user-select: none;
+      -webkit-user-select: none;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+    #ui {
+      flex-shrink: 0;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: env(safe-area-inset-top, 10px) 16px 8px;
+      padding-top: max(env(safe-area-inset-top, 0px), 10px);
+      color: #eee;
+      background: #111;
+    }
+    #scoreVal { font-size: 18px; font-weight: 600; }
+    #ballCount { font-size: 13px; color: #aaa; }
+    #canvasWrap {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      padding: 0 0 env(safe-area-inset-bottom, 0px);
+    }
+    #gameCanvas {
+      display: block;
+      border: 2.5px solid #333;
+      border-radius: 10px;
+      touch-action: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <div><span style="font-size:12px;color:#888">Tijd: </span><span id="scoreVal">0.0s</span></div>
+    <div id="ballCount">Rode ballen: 3</div>
+  </div>
+  <div id="canvasWrap">
+    <canvas id="gameCanvas"></canvas>
+  </div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const scoreVal = document.getElementById('scoreVal');
+const ballCountEl = document.getElementById('ballCount');
+
+let W, H, PLAYER_R, RED_R;
+const TRAIL_LEN = 18;
+
+function resize() {
+  const wrap = document.getElementById('canvasWrap');
+  const aw = wrap.clientWidth - 4;
+  const ah = wrap.clientHeight - 4;
+  // Fill the available area fully (portrait: tall canvas)
+  W = aw;
+  H = ah;
+  canvas.width = W;
+  canvas.height = H;
+  PLAYER_R = Math.max(10, Math.round(Math.min(W, H) * 0.038));
+  RED_R    = Math.max(9,  Math.round(Math.min(W, H) * 0.032));
+}
+
+resize();
+window.addEventListener('resize', () => { resize(); if (gameState === 'start') { demoBalls=[]; showStartScreen(); } });
+
+let touch = { x: W/2, y: H/2 };
+let player, redBalls, startTime, elapsed, animId, running=false, lastBallTime=0, demoAnim=null, gameState='start';
+
+function getPos(e) {
+  const r = canvas.getBoundingClientRect();
+  const src = e.touches ? e.touches[0] : e;
+  return {
+    x: (src.clientX - r.left) * (W / r.width),
+    y: (src.clientY - r.top)  * (H / r.height)
+  };
+}
+
+canvas.addEventListener('touchmove', e => { e.preventDefault(); const p=getPos(e); touch.x=p.x; touch.y=p.y; }, { passive: false });
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault();
+  const p = getPos(e); touch.x=p.x; touch.y=p.y;
+  handleTap(p.x, p.y);
+}, { passive: false });
+canvas.addEventListener('mousemove', e => { const p=getPos(e); touch.x=p.x; touch.y=p.y; });
+canvas.addEventListener('click', e => { const p=getPos(e); handleTap(p.x,p.y); });
+
+function handleTap(mx, my) {
+  if (gameState==='start'||gameState==='over') {
+    const btn = getButtonRect();
+    if (mx>=btn.x&&mx<=btn.x+btn.w&&my>=btn.y&&my<=btn.y+btn.h) startGame();
+  }
+}
+
+function getButtonRect() {
+  const cx=W/2;
+  const bw=Math.min(W*0.55, 200), bh=Math.max(H*0.07, 44);
+  const by = gameState==='start' ? H*0.72 : H*0.68;
+  return { x:cx-bw/2, y:by, w:bw, h:bh };
+}
+
+function randBall() {
+  const angle = Math.random()*Math.PI*2;
+  const speed = (2.8 + Math.random()*2.2) * (Math.min(W,H)/380);
+  const side = Math.floor(Math.random()*4);
+  let x, y;
+  if(side===0){x=Math.random()*W;y=RED_R;}
+  else if(side===1){x=W-RED_R;y=Math.random()*H;}
+  else if(side===2){x=Math.random()*W;y=H-RED_R;}
+  else{x=RED_R;y=Math.random()*H;}
+  return {x,y,vx:Math.cos(angle)*speed,vy:Math.sin(angle)*speed,trail:[]};
+}
+
+function bounceWithJitter(b) {
+  const speed = Math.sqrt(b.vx*b.vx+b.vy*b.vy);
+  const j = (Math.random()-0.5)*0.45;
+  if(b.x-RED_R<0){b.x=RED_R;const a=Math.atan2(b.vy,Math.abs(b.vx))+j;b.vx=Math.abs(Math.cos(a)*speed);b.vy=Math.sin(a)*speed;}
+  if(b.x+RED_R>W){b.x=W-RED_R;const a=Math.atan2(b.vy,-Math.abs(b.vx))+j;b.vx=-Math.abs(Math.cos(a)*speed);b.vy=Math.sin(a)*speed;}
+  if(b.y-RED_R<0){b.y=RED_R;const a=Math.atan2(Math.abs(b.vy),b.vx)+j;b.vx=Math.cos(a)*speed;b.vy=Math.abs(Math.sin(a)*speed);}
+  if(b.y+RED_R>H){b.y=H-RED_R;const a=Math.atan2(-Math.abs(b.vy),b.vx)+j;b.vx=Math.cos(a)*speed;b.vy=-Math.abs(Math.sin(a)*speed);}
+}
+
+function startGame() {
+  gameState='playing';
+  if(demoAnim){cancelAnimationFrame(demoAnim);demoAnim=null;}
+  if(animId){cancelAnimationFrame(animId);animId=null;}
+  player={x:W/2,y:H/2,trail:[]};
+  touch={x:W/2,y:H/2};
+  redBalls=[randBall(),randBall(),randBall()];
+  startTime=performance.now(); elapsed=0; lastBallTime=0; running=true;
+  loop();
+}
+
+function drawTrail(trail, r, rgb) {
+  for(let i=1;i<trail.length;i++){
+    const t=i/trail.length;
+    if(t<0.3) continue;
+    ctx.beginPath();
+    ctx.arc(trail[i].x,trail[i].y,r*t*0.6,0,Math.PI*2);
+    ctx.fillStyle=`rgba(${rgb},${((t-0.3)*0.18).toFixed(3)})`;
+    ctx.fill();
+  }
+}
+
+function drawAngryBall(x,y,r,col,shine) {
+  ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fillStyle=col;ctx.fill();
+  ctx.strokeStyle='rgba(0,0,0,0.18)';ctx.lineWidth=1;ctx.stroke();
+  ctx.beginPath();ctx.arc(x-r*0.28,y-r*0.28,r*0.22,0,Math.PI*2);ctx.fillStyle=shine;ctx.fill();
+  ctx.beginPath();ctx.arc(x-r*0.3,y-r*0.32,r*0.07,0,Math.PI*2);ctx.fillStyle='#fff';ctx.fill();
+  ctx.beginPath();ctx.ellipse(x-r*0.28,y+r*0.05,r*0.18,r*0.22,0,0,Math.PI*2);ctx.fillStyle='#fff';ctx.fill();
+  ctx.beginPath();ctx.ellipse(x+r*0.28,y+r*0.05,r*0.18,r*0.22,0,0,Math.PI*2);ctx.fillStyle='#fff';ctx.fill();
+  ctx.beginPath();ctx.arc(x-r*0.28,y+r*0.07,r*0.11,0,Math.PI*2);ctx.fillStyle='#222';ctx.fill();
+  ctx.beginPath();ctx.arc(x+r*0.28,y+r*0.07,r*0.11,0,Math.PI*2);ctx.fillStyle='#222';ctx.fill();
+  ctx.save();ctx.strokeStyle='#333';ctx.lineWidth=r*0.09;ctx.lineCap='round';
+  ctx.beginPath();ctx.moveTo(x-r*0.46,y-r*0.26);ctx.lineTo(x-r*0.12,y-r*0.18);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(x+r*0.46,y-r*0.26);ctx.lineTo(x+r*0.12,y-r*0.18);ctx.stroke();
+  ctx.beginPath();ctx.arc(x,y+r*0.42,r*0.22,Math.PI*0.1,Math.PI*0.9);ctx.stroke();
+  ctx.restore();
+}
+
+function drawHappyBall(x,y,r,col,shine) {
+  ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fillStyle=col;ctx.fill();
+  ctx.strokeStyle='rgba(0,0,0,0.18)';ctx.lineWidth=1;ctx.stroke();
+  ctx.beginPath();ctx.arc(x-r*0.28,y-r*0.28,r*0.22,0,Math.PI*2);ctx.fillStyle=shine;ctx.fill();
+  ctx.beginPath();ctx.arc(x-r*0.3,y-r*0.32,r*0.07,0,Math.PI*2);ctx.fillStyle='#fff';ctx.fill();
+  ctx.beginPath();ctx.ellipse(x-r*0.28,y+r*0.05,r*0.18,r*0.22,0,0,Math.PI*2);ctx.fillStyle='#fff';ctx.fill();
+  ctx.beginPath();ctx.ellipse(x+r*0.28,y+r*0.05,r*0.18,r*0.22,0,0,Math.PI*2);ctx.fillStyle='#fff';ctx.fill();
+  ctx.beginPath();ctx.arc(x-r*0.28,y+r*0.07,r*0.11,0,Math.PI*2);ctx.fillStyle='#222';ctx.fill();
+  ctx.beginPath();ctx.arc(x+r*0.28,y+r*0.07,r*0.11,0,Math.PI*2);ctx.fillStyle='#222';ctx.fill();
+  ctx.save();ctx.strokeStyle='#1a4a99';ctx.lineWidth=r*0.09;ctx.lineCap='round';
+  ctx.beginPath();ctx.moveTo(x-r*0.42,y-r*0.28);ctx.quadraticCurveTo(x-r*0.28,y-r*0.42,x-r*0.1,y-r*0.28);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(x+r*0.1,y-r*0.28);ctx.quadraticCurveTo(x+r*0.28,y-r*0.42,x+r*0.42,y-r*0.28);ctx.stroke();
+  ctx.beginPath();ctx.arc(x,y+r*0.38,r*0.28,Math.PI*0.15,Math.PI*0.85);ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x-r*0.28,y+r*0.44);ctx.lineTo(x-r*0.28,y+r*0.58);
+  ctx.moveTo(x,y+r*0.46);ctx.lineTo(x,y+r*0.6);
+  ctx.moveTo(x+r*0.28,y+r*0.44);ctx.lineTo(x+r*0.28,y+r*0.58);
+  ctx.strokeStyle='#1a4a99';ctx.lineWidth=r*0.07;ctx.stroke();
+  ctx.restore();
+}
+
+function rrect(x,y,w,h,r,fill,stroke){
+  ctx.beginPath();
+  ctx.moveTo(x+r,y);ctx.lineTo(x+w-r,y);ctx.quadraticCurveTo(x+w,y,x+w,y+r);
+  ctx.lineTo(x+w,y+h-r);ctx.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+  ctx.lineTo(x+r,y+h);ctx.quadraticCurveTo(x,y+h,x,y+h-r);
+  ctx.lineTo(x,y+r);ctx.quadraticCurveTo(x,y,x+r,y);
+  ctx.closePath();
+  if(fill){ctx.fillStyle=fill;ctx.fill();}
+  if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=2;ctx.stroke();}
+}
+
+function drawButton(label, t) {
+  const btn = getButtonRect();
+  const {x,y,w,h} = btn;
+  const cx = x+w/2;
+  const pulse = 0.97+0.03*Math.sin(t*0.003);
+  ctx.save();
+  ctx.translate(cx,y+h/2);ctx.scale(pulse,pulse);ctx.translate(-cx,-(y+h/2));
+  rrect(x,y,w,h,12,'#1a6bc0','#0e4a8a');
+  ctx.font=`600 ${Math.round(h*0.42)}px sans-serif`;
+  ctx.textAlign='center';ctx.fillStyle='#fff';
+  ctx.fillText(label,cx,y+h*0.67);
+  ctx.restore();
+}
+
+function drawBg(){
+  ctx.fillStyle='#f7f7f2';ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='rgba(0,0,0,0.04)';
+  for(let i=0;i<W;i+=40) for(let j=0;j<H;j+=40) ctx.fillRect(i,j,1,1);
+}
+
+let demoBalls=[], demoT=0;
+function showStartScreen(){
+  gameState='start';
+  if(demoAnim){cancelAnimationFrame(demoAnim);demoAnim=null;}
+  if(!demoBalls.length) for(let i=0;i<5;i++) demoBalls.push(randBall());
+
+  function draw(ts){
+    demoT=ts||0; drawBg();
+    for(const b of demoBalls){
+      b.trail.push({x:b.x,y:b.y});
+      if(b.trail.length>TRAIL_LEN) b.trail.shift();
+      b.x+=b.vx*0.65; b.y+=b.vy*0.65;
+      bounceWithJitter(b);
+      drawTrail(b.trail,RED_R,'220,60,40');
+      drawAngryBall(b.x,b.y,RED_R,'#e74c3c','rgba(255,140,140,0.7)');
+    }
+
+    const cx=W/2;
+    // Title
+    const titleY = H*0.18;
+    ctx.save();
+    ctx.font=`700 ${Math.round(W*0.12)}px sans-serif`;
+    ctx.textAlign='center';ctx.fillStyle='#c0392b';
+    ctx.shadowColor='rgba(0,0,0,0.2)';ctx.shadowBlur=8;ctx.shadowOffsetY=3;
+    ctx.fillText('ANGRY',cx,titleY);
+    ctx.fillText('BALLS',cx,titleY+Math.round(W*0.135));
+    ctx.restore();
+
+    // Character row
+    const charY = H*0.46;
+    const bigR = Math.round(Math.min(W,H)*0.085);
+    const smlR = Math.round(Math.min(W,H)*0.062);
+    const gap = bigR*2.6;
+    drawAngryBall(cx-gap, charY, smlR,'#e74c3c','rgba(255,140,140,0.7)');
+    drawHappyBall(cx, charY, bigR,'#3498db','rgba(160,215,255,0.8)');
+    drawAngryBall(cx+gap, charY, smlR,'#e74c3c','rgba(255,140,140,0.7)');
+
+    // Subtitle
+    ctx.font=`400 ${Math.round(W*0.038)}px sans-serif`;
+    ctx.textAlign='center';ctx.fillStyle='#666';
+    ctx.fillText('Sleep de blauwe bal met je vinger',cx,H*0.58);
+    ctx.fillText('Raak de rode ballen niet aan!',cx,H*0.614);
+    ctx.font=`400 ${Math.round(W*0.031)}px sans-serif`;ctx.fillStyle='#aaa';
+    ctx.fillText('Elke 10 seconden komt er een bal bij',cx,H*0.655);
+
+    drawButton('▶  Spelen', demoT);
+    demoAnim=requestAnimationFrame(draw);
+  }
+  demoAnim=requestAnimationFrame(draw);
+}
+
+function showGameOver(){
+  gameState='over';
+  const cx=W/2, cy=H/2;
+  const pw=W*0.78, ph=H*0.46;
+  rrect(cx-pw/2,cy-ph/2,pw,ph,18,'rgba(255,255,255,0.95)','#ddd');
+
+  ctx.font=`600 ${Math.round(W*0.09)}px sans-serif`;
+  ctx.textAlign='center';ctx.fillStyle='#c0392b';
+  ctx.fillText('Game Over!',cx,cy-ph*0.28);
+
+  const er=Math.round(Math.min(W,H)*0.055);
+  drawAngryBall(cx-er*2.2,cy-ph*0.04,er,'#e74c3c','rgba(255,140,140,0.7)');
+  drawAngryBall(cx+er*2.2,cy-ph*0.04,er,'#e74c3c','rgba(255,140,140,0.7)');
+
+  ctx.font=`400 ${Math.round(W*0.038)}px sans-serif`;ctx.fillStyle='#666';ctx.textAlign='center';
+  ctx.fillText('Tijd overleefd',cx,cy+ph*0.12);
+  ctx.font=`600 ${Math.round(W*0.11)}px sans-serif`;ctx.fillStyle='#1a1a2e';
+  ctx.fillText(elapsed.toFixed(1)+'s',cx,cy+ph*0.27);
+  ctx.font=`400 ${Math.round(W*0.032)}px sans-serif`;ctx.fillStyle='#999';
+  ctx.fillText('Rode ballen: '+redBalls.length,cx,cy+ph*0.38);
+
+  drawButton('Opnieuw', performance.now());
+  function reloop(ts){
+    if(gameState!=='over') return;
+    drawButton('Opnieuw',ts);
+    demoAnim=requestAnimationFrame(reloop);
+  }
+  demoAnim=requestAnimationFrame(reloop);
+}
+
+function loop(){
+  if(!running) return;
+  elapsed=(performance.now()-startTime)/1000;
+
+  player.trail.push({x:player.x,y:player.y});
+  if(player.trail.length>TRAIL_LEN) player.trail.shift();
+  player.x+=(touch.x-player.x)*0.18;
+  player.y+=(touch.y-player.y)*0.18;
+  player.x=Math.max(PLAYER_R,Math.min(W-PLAYER_R,player.x));
+  player.y=Math.max(PLAYER_R,Math.min(H-PLAYER_R,player.y));
+
+  const toAdd=Math.floor(elapsed/10)-lastBallTime;
+  if(toAdd>0){for(let i=0;i<toAdd;i++) redBalls.push(randBall());lastBallTime=Math.floor(elapsed/10);}
+
+  for(const b of redBalls){
+    b.trail.push({x:b.x,y:b.y});
+    if(b.trail.length>TRAIL_LEN) b.trail.shift();
+    b.x+=b.vx; b.y+=b.vy;
+    bounceWithJitter(b);
+  }
+
+  for(const b of redBalls){
+    const dx=player.x-b.x, dy=player.y-b.y;
+    if(Math.sqrt(dx*dx+dy*dy)<PLAYER_R+RED_R){
+      running=false; cancelAnimationFrame(animId);
+      drawBg();
+      for(const rb of redBalls){drawTrail(rb.trail,RED_R,'220,60,40');drawAngryBall(rb.x,rb.y,RED_R,'#e74c3c','rgba(255,140,140,0.7)');}
+      drawTrail(player.trail,PLAYER_R,'41,128,185');
+      drawHappyBall(player.x,player.y,PLAYER_R,'#3498db','rgba(160,215,255,0.8)');
+      showGameOver();
+      return;
+    }
+  }
+
+  drawBg();
+  for(const b of redBalls){drawTrail(b.trail,RED_R,'220,60,40');drawAngryBall(b.x,b.y,RED_R,'#e74c3c','rgba(255,140,140,0.7)');}
+  drawTrail(player.trail,PLAYER_R,'41,128,185');
+  drawHappyBall(player.x,player.y,PLAYER_R,'#3498db','rgba(160,215,255,0.8)');
+
+  scoreVal.textContent=elapsed.toFixed(1)+'s';
+  ballCountEl.textContent='Rode ballen: '+redBalls.length;
+  animId=requestAnimationFrame(loop);
+}
+
+showStartScreen();
+</script>
+
+<script>
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js');
+  }
+</script>
+</body>
+</html>
